@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdf-to-md"
+version = "1.0.0"
+description = "Local tool to convert PDF files to Markdown with support for tables, images, and formulas."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = [
+    "marker-pdf>=1.0.0",
+    "click>=8.0.0",
+    "rich>=13.0.0",
+]
+
+[project.scripts]
+pdf-to-md = "pdf_to_md.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pdf_to_md*"]
