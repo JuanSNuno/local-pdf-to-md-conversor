@@ -1,6 +1,8 @@
 """
-Core conversion engine using marker-pdf.
-Handles PDF → Markdown conversion with support for tables, images, and formulas.
+Core conversion engine.
+PDF → Markdown via marker-pdf (deep-learning layout/OCR).
+DOCX → Markdown via mammoth (docx → HTML) + markdownify (HTML → Markdown).
+Both support tables, images, and formulas.
 """
 
 import os
@@ -13,6 +15,34 @@ from typing import Optional
 from rich.console import Console
 
 console = Console()
+
+SUPPORTED_EXTS = (".pdf", ".docx")
+
+
+def find_documents(root, recursive: bool = False) -> list:
+    """Return sorted supported documents under root (case-insensitive extension)."""
+    root = Path(root)
+    globber = root.rglob if recursive else root.glob
+    return sorted(p for p in globber("*") if p.suffix.lower() in SUPPORTED_EXTS)
+
+
+def convert_file(
+    input_path: str,
+    output_dir: str,
+    extract_images: bool = True,
+    max_pages: Optional[int] = None,
+    langs: Optional[str] = None,
+) -> dict:
+    """Dispatch to the right converter based on file extension.
+
+    max_pages/langs only apply to PDFs (OCR-specific) and are ignored for DOCX.
+    """
+    if Path(input_path).suffix.lower() == ".docx":
+        return convert_docx(input_path, output_dir, extract_images=extract_images)
+    return convert_pdf(
+        input_path, output_dir,
+        extract_images=extract_images, max_pages=max_pages, langs=langs,
+    )
 
 
 def convert_pdf(
@@ -133,6 +163,95 @@ def convert_pdf(
         }
 
 
+def convert_docx(
+    input_path: str,
+    output_dir: str,
+    extract_images: bool = True,
+) -> dict:
+    """
+    Convert a single .docx file to Markdown via mammoth + markdownify.
+
+    Args:
+        input_path: Path to the .docx file.
+        output_dir: Directory where the output will be saved.
+        extract_images: Save embedded images to <stem>_images/ and reference
+            them by relative path. If False, images are inlined as base64.
+
+    Returns:
+        dict with keys: 'markdown_path', 'images_dir', 'image_count', 'success', 'error'
+    """
+    input_path = Path(input_path).resolve()
+    output_dir = Path(output_dir).resolve()
+
+    if not input_path.exists():
+        return {"success": False, "error": f"File not found: {input_path}"}
+
+    if input_path.suffix.lower() != ".docx":
+        return {"success": False, "error": f"Not a .docx file: {input_path} (legacy .doc is not supported)"}
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    stem = input_path.stem
+    md_path = output_dir / f"{stem}.md"
+    images_dir = output_dir / f"{stem}_images"
+
+    try:
+        import mammoth
+        from markdownify import markdownify
+
+        console.print(f"  [dim]Reading docx...[/dim]")
+
+        saved_images = []  # list of (name, bytes)
+
+        options = {}
+        if extract_images:
+            counter = {"n": 0}
+
+            def _handle_image(image):
+                counter["n"] += 1
+                ext = (image.content_type or "image/png").split("/")[-1]
+                name = f"image_{counter['n']:03d}.{ext}"
+                with image.open() as f:
+                    saved_images.append((name, f.read()))
+                return {"src": f"{stem}_images/{name}"}
+
+            options["convert_image"] = mammoth.images.img_element(_handle_image)
+        # ponytail: with --no-images, mammoth's default inlines images as base64 data URIs.
+        # Fine for the opt-in flag; add a "drop images" handler if base64 blobs become a problem.
+
+        with input_path.open("rb") as docx_file:
+            result = mammoth.convert_to_html(docx_file, **options)
+
+        markdown_text = markdownify(result.value, heading_style="ATX")
+        markdown_text = _post_process_markdown(markdown_text)
+
+        if saved_images:
+            images_dir.mkdir(parents=True, exist_ok=True)
+            for name, data in saved_images:
+                (images_dir / name).write_bytes(data)
+
+        md_path.write_text(markdown_text, encoding="utf-8")
+
+        return {
+            "success": True,
+            "markdown_path": str(md_path),
+            "images_dir": str(images_dir) if saved_images else None,
+            "image_count": len(saved_images),
+            "error": None,
+        }
+
+    except ImportError as e:
+        return {
+            "success": False,
+            "error": f"Missing dependency: {e}\nRun: pip install mammoth markdownify",
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "error": f"Conversion failed: {type(e).__name__}: {e}",
+        }
+
+
 def convert_directory(
     input_dir: str,
     output_dir: str,
@@ -142,10 +261,10 @@ def convert_directory(
     recursive: bool = False,
 ) -> list[dict]:
     """
-    Convert all PDF files in a directory to Markdown.
+    Convert all supported documents (.pdf, .docx) in a directory to Markdown.
 
     Args:
-        input_dir: Directory containing PDF files.
+        input_dir: Directory containing documents.
         output_dir: Directory where outputs will be saved.
         extract_images: Whether to extract and save images.
         max_pages: Maximum pages per PDF.
@@ -153,7 +272,7 @@ def convert_directory(
         recursive: Whether to search subdirectories.
 
     Returns:
-        List of result dicts from convert_pdf.
+        List of result dicts from convert_file.
     """
     input_dir = Path(input_dir).resolve()
     output_dir = Path(output_dir).resolve()
@@ -161,32 +280,28 @@ def convert_directory(
     if not input_dir.exists():
         return [{"success": False, "error": f"Directory not found: {input_dir}"}]
 
-    # Find all PDFs
-    if recursive:
-        pdf_files = sorted(input_dir.rglob("*.pdf"))
-    else:
-        pdf_files = sorted(input_dir.glob("*.pdf"))
+    doc_files = find_documents(input_dir, recursive=recursive)
 
-    if not pdf_files:
-        return [{"success": False, "error": f"No PDF files found in: {input_dir}"}]
+    if not doc_files:
+        return [{"success": False, "error": f"No supported documents found in: {input_dir}"}]
 
     results = []
-    for pdf_file in pdf_files:
+    for doc_file in doc_files:
         # Preserve directory structure in output
         if recursive:
-            relative = pdf_file.parent.relative_to(input_dir)
+            relative = doc_file.parent.relative_to(input_dir)
             file_output_dir = output_dir / relative
         else:
             file_output_dir = output_dir
 
-        result = convert_pdf(
-            str(pdf_file),
+        result = convert_file(
+            str(doc_file),
             str(file_output_dir),
             extract_images=extract_images,
             max_pages=max_pages,
             langs=langs,
         )
-        result["source_file"] = str(pdf_file)
+        result["source_file"] = str(doc_file)
         results.append(result)
 
     return results

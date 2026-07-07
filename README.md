@@ -1,11 +1,27 @@
-# 📄 PDF to MD
+# 📄 Files to MD
 
-Herramienta local para convertir archivos PDF a Markdown con soporte completo para:
+Herramienta local para convertir archivos **PDF** y **DOCX** a Markdown con soporte completo para:
 
 - ✅ **Texto** — extracción precisa con preservación de estructura
 - ✅ **Tablas** — convertidas a tablas Markdown nativas
 - ✅ **Imágenes** — extraídas como archivos separados y referenciadas en el `.md`
 - ✅ **Fórmulas** — renderizadas en LaTeX (`$...$` inline, `$$...$$` display)
+
+> **PDF** usa modelos de deep learning (marker). **DOCX** usa una ruta ligera
+> (mammoth + markdownify) que **no** requiere modelos ni GPU.
+
+## 📥 Formatos soportados
+
+| Formato | Motor | Modelos ML | Velocidad | Notas |
+|---------|-------|:---------:|-----------|-------|
+| `.pdf` | marker-pdf | Sí (~2 GB) | Lenta (segundos/páginas) | Soporta `--max-pages` y `--langs` (OCR) |
+| `.docx` | mammoth + markdownify | No | Instantánea | `--max-pages` y `--langs` se ignoran |
+
+> **Word legacy `.doc`** (formato binario antiguo) **no** está soportado —
+> ábrelo en Word y guárdalo como `.docx` primero.
+
+El mismo comando (`convert` / `batch`) detecta el formato por la extensión, así
+que no hay que hacer nada distinto para PDF o DOCX.
 
 ## ⚡ Instalación
 
@@ -42,25 +58,31 @@ pip install torch --index-url https://download.pytorch.org/whl/cu121
 ### Convertir un archivo
 
 ```bash
-pdf-to-md convert documento.pdf
-pdf-to-md convert documento.pdf -o ./salida
-pdf-to-md convert documento.pdf --no-images
-pdf-to-md convert documento.pdf --max-pages 10
-pdf-to-md convert documento.pdf --langs "es,en"
+files-to-md convert documento.pdf
+files-to-md convert documento.docx
+files-to-md convert documento.pdf -o ./salida
+files-to-md convert documento.pdf --no-images
+files-to-md convert documento.pdf --max-pages 10
+files-to-md convert documento.pdf --langs "es,en"
 ```
+
+> `--max-pages` y `--langs` solo aplican a PDF (son opciones de OCR) y se
+> ignoran en DOCX.
 
 ### Convertir un directorio completo
 
+Procesa todos los `.pdf` y `.docx` del directorio:
+
 ```bash
-pdf-to-md batch ./pdfs -o ./markdown_output
-pdf-to-md batch ./pdfs -o ./markdown_output --recursive
-pdf-to-md batch ./pdfs -o ./markdown_output --no-images
+files-to-md batch ./docs -o ./markdown_output
+files-to-md batch ./docs -o ./markdown_output --recursive
+files-to-md batch ./docs -o ./markdown_output --no-images
 ```
 
 ### Ver información del sistema
 
 ```bash
-pdf-to-md info
+files-to-md info
 ```
 
 ## 📁 Estructura de salida
@@ -101,24 +123,25 @@ Las fórmulas matemáticas se convierten a LaTeX:
 |--------|-------------|
 | `-o, --output-dir` | Directorio de salida |
 | `--no-images` | No extraer imágenes como archivos separados |
-| `--max-pages N` | Convertir solo las primeras N páginas |
-| `--langs "en,es"` | Idiomas para OCR |
-| `-r, --recursive` | Buscar PDFs en subdirectorios (solo `batch`) |
+| `--max-pages N` | Convertir solo las primeras N páginas (**solo PDF**) |
+| `--langs "en,es"` | Idiomas para OCR (**solo PDF**) |
+| `-r, --recursive` | Buscar documentos en subdirectorios (solo `batch`) |
 
 ## 🏗 Arquitectura
 
 ```
-pdf_to_md/
+files_to_md/
 ├── __init__.py       # Versión del paquete
 ├── cli.py            # Interfaz de línea de comandos (Click + Rich)
-└── converter.py      # Motor de conversión (Marker)
+└── converter.py      # Motores de conversión + dispatch por extensión
 ```
 
-- **Motor:** [marker-pdf](https://github.com/VikParuchuri/marker) — usa modelos de deep learning (Surya para layout, Nougat para ecuaciones)
+- **PDF:** [marker-pdf](https://github.com/VikParuchuri/marker) — modelos de deep learning (Surya para layout, Nougat para ecuaciones)
+- **DOCX:** [mammoth](https://github.com/mwilliamson/python-mammoth) (docx → HTML) + [markdownify](https://github.com/matthewwithanm/python-markdownify) (HTML → Markdown), ruta ligera sin modelos
 - **CLI:** [Click](https://click.palletsprojects.com/) + [Rich](https://github.com/Textualize/rich) para una experiencia de terminal moderna
 
 ## 📋 Requisitos
 
 - Python ≥ 3.10
-- ~2 GB de espacio para modelos (descargados automáticamente)
-- GPU NVIDIA (opcional, acelera significativamente la conversión)
+- ~2 GB de espacio para modelos (solo PDF, descargados automáticamente)
+- GPU NVIDIA (opcional, solo acelera PDF; DOCX no la usa)
